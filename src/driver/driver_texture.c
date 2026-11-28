@@ -826,6 +826,7 @@ CUresult ACUDA_CUDAAPI cuTexRefSetAddress_v2(size_t *ByteOffset,
         // reachable through a texture binding.
         const char *dir = getenv("ACUDA_DUMP_TEXREF");
         if (dir && *dir && dptr && bytes) {
+            CreateDirectoryA(dir, NULL);
             void *host = NULL;
             size_t cap = 0;
             if (acuda_arena_capacity((uint64_t)dptr, &cap) != 0)
