@@ -834,10 +834,23 @@ CUresult ACUDA_CUDAAPI cuTexRefSetAddress_v2(size_t *ByteOffset,
             if (take > (8u << 20))
                 take = (8u << 20);
             // Writing the whole table on every bind is ~7 MB x 2 textures
-            // per frame; sample instead.  The last sample is within a few
-            // frames of a stall, which is what the invariant check needs.
-            static unsigned long dump_tick;
-            int due = ((dump_tick++ & 7) == 0);
+            // per frame; sample instead, per texture, so every texture's
+            // last sample is within a few frames of any stall.
+            static struct { const void *key; unsigned long tick; }
+                tick_tab[32];
+            int slot = -1;
+            for (int ti = 0; ti < 32; ti++) {
+                if (tick_tab[ti].key == (const void *)hTexRef) {
+                    slot = ti;
+                    break;
+                }
+                if (!tick_tab[ti].key) {
+                    tick_tab[ti].key = hTexRef;
+                    slot = ti;
+                    break;
+                }
+            }
+            int due = slot >= 0 && ((tick_tab[slot].tick++ & 7) == 0);
             int ok = take && acuda_arena_host((uint64_t)dptr, take, &host) == 0;
             ACUDA_DEBUG_PRINT("acuda-texref dump %s addr=%llx bytes=%zu take=%zu ok=%d\n",
                               hTexRef->name ? hTexRef->name : "tex",
