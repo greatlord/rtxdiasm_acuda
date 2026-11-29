@@ -4,6 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The large-module guards below exist for a plain 2 GiB address space: the
+ * 32-bit parser cannot hold a PhysX deformable module and would OOM, so
+ * compilation is handed to the 64-bit helper.  A /LARGEADDRESSAWARE image has
+ * ~4 GiB and can parse those modules in-process, which is much cheaper than
+ * one helper subprocess per entry.  Detect LAA from the address-space limit
+ * rather than the PE header so it holds for any launcher. */
+#if defined(_WIN32) && !defined(_WIN64)
+static int acuda_process_is_laa(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        cached = (uintptr_t)si.lpMaximumApplicationAddress > (uintptr_t)0x80000000u;
+    }
+    return cached;
+}
+#endif
+
 static int acuda_is_space_ch(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
@@ -254,9 +272,13 @@ CUresult ACUDA_CUDAAPI cuModuleLoadDataEx(CUmodule *module, const void *image,
          * fail/crash before any function is ever needed. */
         ACUDA_DEBUG_PRINT("acuda-trace .. cuModuleLoadDataEx: skip eager validate (%zu bytes)\n", tlen);
 #if defined(_WIN32) && !defined(_WIN64)
-        // The per-entry 32-bit parser is also likely to OOM on a module this
-        // large; use the 64-bit compile host directly.
-        ptx_oom = 1;
+        /* A plain 32-bit parser OOMs on a module this large.  In a LAA process
+         * the address space is there, so let cuModuleGetFunction parse the
+         * requested entry in-process; it still falls back to compile_host if
+         * that parse actually fails. */
+        ptx_oom = acuda_process_is_laa() ? 0 : 1;
+        ACUDA_DEBUG_PRINT("acuda-trace .. cuModuleLoadDataEx: large module (%zu bytes), laa=%d ptx_oom=%d\n",
+                tlen, acuda_process_is_laa(), ptx_oom);
 #endif
     } else {
         char err[1024];
@@ -1201,6 +1223,13 @@ CUresult ACUDA_CUDAAPI cuModuleGetFunction(CUfunction *hfunc, CUmodule module,
             }
 #if defined(_WIN32)
             if (cst != ACUDA_SUCCESS && sizeof(void *) <= 4) {
+                /* The in-process parser is the cheap path; if it cannot lower
+                 * this module, do not pay the failed attempt for every entry
+                 * that follows (PhysX loads whole solver families). */
+                if (!module->ptx_oom) {
+                    module->ptx_oom = 1;
+                    ACUDA_DEBUG_PRINT("acuda-trace .. cuModuleGetFunction(%s): in-process parse failed, module marked parse-OOM\n", name);
+                }
                 ACUDA_DEBUG_PRINT("acuda-trace .. cuModuleGetFunction(%s): trying 64-bit compile_host fallback\n", name);
                 acuda_kernel_t *hk = NULL; char herr[1024] = {0};
                 acuda_status_t hcst = acuda_compile_via_host(module->ptx, name, acuda_context_get_compiler_caps(g_actx), &hk, herr, sizeof(herr));
