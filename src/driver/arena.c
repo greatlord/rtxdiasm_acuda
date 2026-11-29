@@ -36,7 +36,6 @@ static size_t g_live;
 // whenever the token table handed to the shader changes.  The launch cache
 // keys pipelines on it so a kernel cannot keep using a table that predates
 // an arena's first allocation.
-static int g_laa;
 static uint64_t g_token_epoch;
 
 static int commit_arena(int idx);
@@ -62,26 +61,6 @@ static uint64_t arena_vbase(int idx) {
 
 int acuda_arena_boot(acuda_context_t ctx) {
     g_ctx = ctx;
-    {
-        // PhysX 2.8.x reserves its GPU heap (256 MB) and the fluid working
-        // set inside the calling process's 32-bit VA.  Without LAA that is
-        // ~2 GB total, which is usually not enough.  The loader fixes the
-        // size from the executable's PE header before any of our code runs,
-        // so all we can do is say so.
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        g_laa = (uintptr_t)si.lpMaximumApplicationAddress > 0x7fffffffu;
-        if (!g_laa)
-            fprintf(stderr,
-                    "acuda-arena: process is not LARGE_ADDRESSAWARE (user VA "
-                    "tops out below 2 GB); PhysX 2.8.x needs ~4 GB for its GPU "
-                    "heap. Set the flag on the executable before launching "
-                    "(editbin /LARGEADDRESSAWARE, or "
-                    "src/acuda/tools/laa/enable_laa.py --patch).\n");
-        else
-            ACUDA_DEBUG_PRINT("acuda-arena: LAA process, max VA %p\n",
-                              si.lpMaximumApplicationAddress);
-    }
     // No PROT_NONE pointer window: the app-visible CUdeviceptr is taken
     // directly from the persistent Vulkan mapping (see arena_vbase).  On a
     // non-LAA 32-bit client the 2 GiB address space is the scarce resource;
@@ -231,11 +210,6 @@ static size_t align_up(size_t v, size_t a) {
 int acuda_arena_alloc(size_t size, uint64_t *virt_out, VkBuffer *buf_out) {
     if (!g_ctx || size == 0)
         return -1;
-    if (!g_laa && size >= (64u << 20))
-        fprintf(stderr,
-                "acuda-arena: %zu MB request in a non-LAA process (~2 GB VA "
-                "ceiling) - this is the allocation LAA exists to enable\n",
-                size >> 20);
     size = align_up(size, ACUDA_ARENA_ALIGN);
     // Arena 1 is reserved for large objects: keep it empty so a 32 MiB
     // cuMemAlloc has a contiguous span that is not fragmented by the
